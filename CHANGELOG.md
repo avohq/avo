@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+Show why `avo login` failed in the terminal and exit with an error, where it used to keep waiting while the browser said only "Could not authenticate the Avo CLI". Certificate errors from a company VPN or proxy that inspects HTTPS traffic come with the fix (`NODE_OPTIONS=--use-system-ca` or `NODE_EXTRA_CA_CERTS`)
+Send requests through the proxy in `HTTPS_PROXY` (or `HTTP_PROXY`, `ALL_PROXY`), honouring `NO_PROXY`
+
 ## 3.8.0 (2026-11-05)
 
 Add per-source `libraryInterface.avoEventSupertypes` to make the generated `AvoEvent` extend your own interfaces (Kotlin) or protocols (Swift) in the library interface file, so `AvoLibraryInterface` no longer needs hand edits after `avo pull`. Entries are `package.Type` (Kotlin) or `Module.Type` (Swift); a bare `Type` needs no import
