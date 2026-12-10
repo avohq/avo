@@ -27,6 +27,7 @@ import Configstore from 'configstore';
 import { AvoInspector, AvoInspectorEnv } from 'node-avo-inspector';
 import yargs from 'yargs';
 import { hideBin } from 'yargs/helpers';
+import { HttpProxyAgent, HttpsProxyAgent } from 'hpagent';
 import httpShutdown from 'http-shutdown';
 import fuzzypath from 'inquirer-fuzzy-path';
 
@@ -244,9 +245,91 @@ function responseToError(response, error) {
   });
 }
 
+/// //////////////////////////////////////////////////////////////////////
+// PROXY
+
+type ProxyEnv = Record<string, string | undefined>;
+
+function _envValue(env: ProxyEnv, name: string): string | undefined {
+  const value = env[name.toLowerCase()] ?? env[name.toUpperCase()];
+  return value != null && value.trim() !== '' ? value.trim() : undefined;
+}
+
+// Whether NO_PROXY exempts this host: `*`, an exact host, or a domain suffix
+// (`example.com`, `.example.com` and `*.example.com` all cover sub.example.com).
+// An entry with a port only matches that port.
+function _bypassesProxy(target: URL, env: ProxyEnv): boolean {
+  const noProxy = _envValue(env, 'no_proxy');
+  if (noProxy == null) {
+    return false;
+  }
+  const hostname = target.hostname.toLowerCase();
+  const defaultPort = target.protocol === 'https:' ? '443' : '80';
+  const port = target.port !== '' ? target.port : defaultPort;
+  return noProxy
+    .split(/[\s,]+/)
+    .filter((entry) => entry !== '')
+    .some((rawEntry) => {
+      if (rawEntry === '*') {
+        return true;
+      }
+      const [entryHost, entryPort] = rawEntry.toLowerCase().split(':');
+      if (entryPort != null && entryPort !== port) {
+        return false;
+      }
+      const domain = entryHost.replace(/^\*?\./, '');
+      return hostname === domain || hostname.endsWith(`.${domain}`);
+    });
+}
+
+// The proxy to send a request for targetUrl through, from the usual
+// HTTPS_PROXY / HTTP_PROXY / ALL_PROXY / NO_PROXY variables (either case), or
+// undefined to connect directly. got doesn't read these by itself, so without
+// this the CLI can't reach Avo from networks that only allow traffic through a
+// proxy.
+export function proxyUrlFor(
+  targetUrl: string,
+  env: ProxyEnv = process.env,
+): string | undefined {
+  let target: URL;
+  try {
+    target = new URL(targetUrl);
+  } catch {
+    return undefined;
+  }
+  const proxy =
+    target.protocol === 'https:'
+      ? (_envValue(env, 'https_proxy') ?? _envValue(env, 'all_proxy'))
+      : (_envValue(env, 'http_proxy') ?? _envValue(env, 'all_proxy'));
+  if (proxy == null || _bypassesProxy(target, env)) {
+    return undefined;
+  }
+  return proxy;
+}
+
+const _proxyAgents = new Map<
+  string,
+  { http: HttpProxyAgent; https: HttpsProxyAgent }
+>();
+
+function _proxyAgentsFor(targetUrl: string) {
+  const proxy = proxyUrlFor(targetUrl);
+  if (proxy == null) {
+    return undefined;
+  }
+  if (!_proxyAgents.has(proxy)) {
+    _proxyAgents.set(proxy, {
+      http: new HttpProxyAgent({ proxy }),
+      https: new HttpsProxyAgent({ proxy }),
+    });
+  }
+  return _proxyAgents.get(proxy);
+}
+
 function _request(options) {
+  const agent = options.url != null ? _proxyAgentsFor(options.url) : undefined;
   return new Promise((resolve, reject) => {
-    got(options)
+    got(agent != null ? { ...options, agent } : options)
       .then((response) => {
         if (response.statusCode >= 400) {
           return reject(responseToError(response, null));
@@ -2583,6 +2666,67 @@ function _getCallbackUrl(port?: number): string {
   return `http://localhost:${port}`;
 }
 
+// Errors Node raises when a VPN or proxy re-signs HTTPS traffic with a company
+// root certificate that Node's own certificate list doesn't include.
+const CERTIFICATE_ERROR_CODES = [
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'UNABLE_TO_GET_ISSUER_CERT',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'SELF_SIGNED_CERT_IN_CHAIN',
+  'DEPTH_ZERO_SELF_SIGNED_CERT',
+  'CERT_UNTRUSTED',
+];
+
+const NETWORK_ERROR_CODES = [
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+];
+
+// What went wrong exchanging the browser's code for a login, in words the
+// person can act on. The browser only ever shows "Could not authenticate the
+// Avo CLI", so this is the one place the real reason is visible.
+export function describeLoginFailure(err): string {
+  // A request that got no response is rejected by responseToError as an
+  // AvoError whose message is got's error object itself, so look there too.
+  const cause =
+    err?.original ?? (err?.message instanceof Error ? err.message : err);
+  const code = cause?.code;
+  const statusCode = err?.context?.response?.statusCode;
+  const detail = cause?.message ?? String(cause);
+
+  if (CERTIFICATE_ERROR_CODES.includes(code)) {
+    return [
+      `Could not finish logging in: the connection to ${api.apiOrigin} was not trusted (${code}).`,
+      'This usually means a company VPN or proxy inspects HTTPS traffic. Try one of:',
+      `  - log in off the VPN, or on another network`,
+      `  - ${cmd('NODE_OPTIONS=--use-system-ca avo login')} (Node 22.15 or newer)`,
+      `  - ${cmd('NODE_EXTRA_CA_CERTS=/path/to/company-root-ca.pem avo login')}`,
+    ].join('\n');
+  }
+  if (NETWORK_ERROR_CODES.includes(code)) {
+    const proxy = proxyUrlFor(api.apiOrigin);
+    return [
+      `Could not finish logging in: could not reach ${api.apiOrigin} (${code}).`,
+      proxy != null
+        ? `The request went through the proxy ${proxy}. Check that it's reachable and allows ${api.apiOrigin}.`
+        : `If your network only allows traffic through a proxy, set ${cmd(
+            'HTTPS_PROXY',
+          )} to its address and run ${cmd('avo login')} again.`,
+    ].join('\n');
+  }
+  if (statusCode != null) {
+    return `Could not finish logging in: Avo answered ${detail}. Run ${cmd(
+      'avo login',
+    )} again, and contact us if it keeps failing.`;
+  }
+  return `Could not finish logging in: ${detail}`;
+}
+
 function _getTokensFromAuthorizationCode(
   code: string | string[],
   callbackUrl: string,
@@ -2606,8 +2750,11 @@ function _getTokensFromAuthorizationCode(
         };
         return lastAccessToken;
       },
-      () => {
-        throw INVALID_CREDENTIAL_ERROR;
+      (err) => {
+        throw new AvoError(describeLoginFailure(err), {
+          original: err,
+          exit: 1,
+        });
       },
     );
 }
@@ -2731,8 +2878,17 @@ function _loginWithLocalhost(port: number) {
               tokens,
             });
           })
-          .catch(() =>
-            _respondWithRedirect(req, res, `${api.authOrigin}/auth/cli/error`),
+          .catch((err) =>
+            _respondWithRedirect(
+              req,
+              res,
+              `${api.authOrigin}/auth/cli/error`,
+            ).then(() => {
+              // Stop waiting and say why: the browser page can't.
+              cancelWait();
+              server.close();
+              reject(err);
+            }),
           );
       }
       return _respondWithRedirect(req, res, `${api.authOrigin}/auth/cli/error`);
@@ -3448,7 +3604,10 @@ if (isMainModule) {
 
                 report.success(`Logged in as ${email(result.user.email)}`);
               })
-              .catch(() => {
+              .catch((err) => {
+                cancelWait();
+                report.error(err?.message ?? String(err));
+                process.exitCode = err?.exit ?? 1;
                 Avo.signInFailed({
                   userId_: conf.get('avo_install_id'),
                   emailInput: '', // XXX this is not passed back here

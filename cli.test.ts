@@ -43,6 +43,8 @@ import {
   resolveInspectorEnv,
   status,
   exitOnUnhandledRejection,
+  proxyUrlFor,
+  describeLoginFailure,
 } from './cli.js';
 
 // Each of these suites runs codegen against the real filesystem, so they need an
@@ -2051,5 +2053,155 @@ describe('Inspector flush before an error exit', () => {
         'boom',
       );
     });
+  });
+});
+
+describe('proxyUrlFor', () => {
+  const target = 'https://api.avo.app/auth/token';
+
+  it('connects directly when no proxy is set', () => {
+    expect(proxyUrlFor(target, {})).toBeUndefined();
+  });
+
+  it('uses HTTPS_PROXY for https targets, in either case', () => {
+    expect(proxyUrlFor(target, { HTTPS_PROXY: 'http://proxy:8080' })).toBe(
+      'http://proxy:8080',
+    );
+    expect(proxyUrlFor(target, { https_proxy: 'http://proxy:8080' })).toBe(
+      'http://proxy:8080',
+    );
+  });
+
+  it('does not use HTTP_PROXY for https targets', () => {
+    expect(
+      proxyUrlFor(target, { HTTP_PROXY: 'http://proxy:8080' }),
+    ).toBeUndefined();
+  });
+
+  it('uses HTTP_PROXY for http targets', () => {
+    expect(
+      proxyUrlFor('http://127.0.0.1:3333/c/v1/pull', {
+        HTTP_PROXY: 'http://proxy:8080',
+      }),
+    ).toBe('http://proxy:8080');
+  });
+
+  it('falls back to ALL_PROXY', () => {
+    expect(proxyUrlFor(target, { ALL_PROXY: 'http://proxy:8080' })).toBe(
+      'http://proxy:8080',
+    );
+  });
+
+  it('ignores an empty proxy variable', () => {
+    expect(proxyUrlFor(target, { HTTPS_PROXY: '  ' })).toBeUndefined();
+  });
+
+  it.each([
+    ['*'],
+    ['api.avo.app'],
+    ['avo.app'],
+    ['.avo.app'],
+    ['*.avo.app'],
+    ['localhost, avo.app'],
+    ['localhost avo.app'],
+    ['api.avo.app:443'],
+    ['API.AVO.APP'],
+  ])('skips the proxy when NO_PROXY is %p', (noProxy) => {
+    expect(
+      proxyUrlFor(target, {
+        HTTPS_PROXY: 'http://proxy:8080',
+        NO_PROXY: noProxy,
+      }),
+    ).toBeUndefined();
+  });
+
+  it.each([['example.com'], ['vo.app'], ['api.avo.app:8443']])(
+    'still uses the proxy when NO_PROXY is %p',
+    (noProxy) => {
+      expect(
+        proxyUrlFor(target, {
+          HTTPS_PROXY: 'http://proxy:8080',
+          no_proxy: noProxy,
+        }),
+      ).toBe('http://proxy:8080');
+    },
+  );
+
+  it('connects directly for a target it cannot parse', () => {
+    expect(
+      proxyUrlFor('not a url', { HTTPS_PROXY: 'http://proxy:8080' }),
+    ).toBeUndefined();
+  });
+});
+
+describe('describeLoginFailure', () => {
+  // A request with no response reaches the login code as an AvoError whose
+  // message is got's error object (see responseToError).
+  const noResponse = (code: string, message: string) => {
+    const gotError = Object.assign(new Error(message), { code });
+    return { name: 'AvoError', message: gotError };
+  };
+
+  it('explains a certificate a company proxy re-signed', () => {
+    const message = describeLoginFailure(
+      noResponse(
+        'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+        'unable to get local issuer certificate',
+      ),
+    );
+    expect(message).toContain('UNABLE_TO_GET_ISSUER_CERT_LOCALLY');
+    expect(message).toContain('NODE_OPTIONS=--use-system-ca avo login');
+    expect(message).toContain('NODE_EXTRA_CA_CERTS=');
+  });
+
+  it('suggests HTTPS_PROXY when Avo cannot be reached', () => {
+    const previous = {
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      https_proxy: process.env.https_proxy,
+      ALL_PROXY: process.env.ALL_PROXY,
+      all_proxy: process.env.all_proxy,
+    };
+    Object.keys(previous).forEach((name) => delete process.env[name]);
+    try {
+      const message = describeLoginFailure(
+        noResponse('ENOTFOUND', 'getaddrinfo ENOTFOUND api.avo.app'),
+      );
+      expect(message).toContain('could not reach');
+      expect(message).toContain('ENOTFOUND');
+      expect(message).toContain('HTTPS_PROXY');
+    } finally {
+      Object.entries(previous).forEach(([name, value]) => {
+        if (value !== undefined) process.env[name] = value;
+      });
+    }
+  });
+
+  it('names the proxy when the request already went through one', () => {
+    const previous = process.env.https_proxy;
+    process.env.https_proxy = 'http://proxy.example:3128';
+    try {
+      expect(
+        describeLoginFailure(
+          noResponse('ECONNREFUSED', 'connect ECONNREFUSED'),
+        ),
+      ).toContain('http://proxy.example:3128');
+    } finally {
+      if (previous === undefined) delete process.env.https_proxy;
+      else process.env.https_proxy = previous;
+    }
+  });
+
+  it('passes on what Avo answered', () => {
+    const message = describeLoginFailure({
+      message: 'HTTP Error: 400, Missing token',
+      context: { response: { statusCode: 400 } },
+    });
+    expect(message).toContain('HTTP Error: 400, Missing token');
+  });
+
+  it('falls back to the error message', () => {
+    expect(describeLoginFailure(new Error('socket hang up'))).toBe(
+      'Could not finish logging in: socket hang up',
+    );
   });
 });
