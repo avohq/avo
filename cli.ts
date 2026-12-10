@@ -251,8 +251,9 @@ function responseToError(response, error) {
 type ProxyEnv = Record<string, string | undefined>;
 
 function _envValue(env: ProxyEnv, name: string): string | undefined {
-  const value = env[name.toLowerCase()] ?? env[name.toUpperCase()];
-  return value != null && value.trim() !== '' ? value.trim() : undefined;
+  return [env[name.toLowerCase()], env[name.toUpperCase()]]
+    .map((value) => value?.trim())
+    .find((value) => value != null && value !== '');
 }
 
 // Whether NO_PROXY exempts this host: `*`, an exact host, or a domain suffix
@@ -287,6 +288,21 @@ function _bypassesProxy(target: URL, env: ProxyEnv): boolean {
 // undefined to connect directly. got doesn't read these by itself, so without
 // this the CLI can't reach Avo from networks that only allow traffic through a
 // proxy.
+// A proxy URL as it's safe to print: without any user name or password.
+function _redactProxyUrl(proxy: string): string {
+  try {
+    const parsed = new URL(proxy);
+    if (parsed.username === '' && parsed.password === '') {
+      return proxy;
+    }
+    parsed.username = '';
+    parsed.password = '';
+    return parsed.toString();
+  } catch {
+    return '(the proxy in HTTPS_PROXY)';
+  }
+}
+
 export function proxyUrlFor(
   targetUrl: string,
   env: ProxyEnv = process.env,
@@ -2713,7 +2729,7 @@ export function describeLoginFailure(err): string {
     return [
       `Could not finish logging in: could not reach ${api.apiOrigin} (${code}).`,
       proxy != null
-        ? `The request went through the proxy ${proxy}. Check that it's reachable and allows ${api.apiOrigin}.`
+        ? `The request went through the proxy ${_redactProxyUrl(proxy)}. Check that it's reachable and allows ${api.apiOrigin}.`
         : `If your network only allows traffic through a proxy, set ${cmd(
             'HTTPS_PROXY',
           )} to its address and run ${cmd('avo login')} again.`,

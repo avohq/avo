@@ -2092,6 +2092,15 @@ describe('proxyUrlFor', () => {
     );
   });
 
+  it('uses the uppercase variable when the lowercase one is empty', () => {
+    expect(
+      proxyUrlFor(target, {
+        https_proxy: '',
+        HTTPS_PROXY: 'http://proxy:8080',
+      }),
+    ).toBe('http://proxy:8080');
+  });
+
   it('ignores an empty proxy variable', () => {
     expect(proxyUrlFor(target, { HTTPS_PROXY: '  ' })).toBeUndefined();
   });
@@ -2185,6 +2194,22 @@ describe('describeLoginFailure', () => {
           noResponse('ECONNREFUSED', 'connect ECONNREFUSED'),
         ),
       ).toContain('http://proxy.example:3128');
+    } finally {
+      if (previous === undefined) delete process.env.https_proxy;
+      else process.env.https_proxy = previous;
+    }
+  });
+
+  it('never prints the proxy credentials', () => {
+    const previous = process.env.https_proxy;
+    process.env.https_proxy = 'http://jane:s3cret@proxy.example:3128';
+    try {
+      const message = describeLoginFailure(
+        noResponse('ECONNREFUSED', 'connect ECONNREFUSED'),
+      );
+      expect(message).toContain('proxy.example:3128');
+      expect(message).not.toContain('jane');
+      expect(message).not.toContain('s3cret');
     } finally {
       if (previous === undefined) delete process.env.https_proxy;
       else process.env.https_proxy = previous;
