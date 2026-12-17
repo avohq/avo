@@ -81,7 +81,6 @@
     "eslint/minimatch": "3.1.4",
     "eslint/**/minimatch": "3.1.4",
     "eslint-plugin-import/minimatch": "3.1.4",
-    "jest/**/minimatch": "3.1.4",
-    "handlebars": "4.7.10"
+    "jest/**/minimatch": "3.1.4"
   }
 }
