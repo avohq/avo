@@ -14,7 +14,7 @@
     "avo": "cli.js"
   },
   "engines": {
-    "node": ">=14.16"
+    "node": ">=18"
   },
   "scripts": {
     "postinstall": "node cli.js track-install",

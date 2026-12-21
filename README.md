@@ -8,7 +8,7 @@ The Avo CLI gives you access to [Avo Codegen](https://www.avo.app/docs/implement
 
 ## Installation
 
-Avo runs on Node `>=14.16`. To install the latest version of Avo CLI, run this command:
+Avo runs on Node `>=18`. To install the latest version of Avo CLI, run this command:
 
 ```
 npm install -g avo
