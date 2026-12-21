@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+Require Node >= 18. Node 14 and 16 are no longer supported; if you are unable to upgrade, the last version of avo will continue to work
+Update dev dependencies to clear Dependabot security alerts
+
 ## 3.8.0 (2026-11-05)
 
 Add per-source `libraryInterface.avoEventSupertypes` to make the generated `AvoEvent` extend your own interfaces (Kotlin) or protocols (Swift) in the library interface file, so `AvoLibraryInterface` no longer needs hand edits after `avo pull`. Entries are `package.Type` (Kotlin) or `Module.Type` (Swift); a bare `Type` needs no import
